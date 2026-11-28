@@ -220,13 +220,13 @@ struct JobRow: View {
                 switch job.state {
                 case .working:
                     Button { manager.cancel(job) } label: { Image(systemName: "xmark").font(.caption.weight(.bold)) }
-                        .buttonStyle(.bordered).buttonBorderShape(.circle).controlSize(.small)
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                 case .failed:
                     HStack(spacing: 6) {
                         Button { manager.dismiss(job); manager.start(job.url) } label: { Image(systemName: "arrow.clockwise") }
-                            .buttonStyle(.bordered).buttonBorderShape(.circle).controlSize(.small)
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                         Button { manager.dismiss(job) } label: { Image(systemName: "xmark") }
-                            .buttonStyle(.bordered).buttonBorderShape(.circle).controlSize(.small)
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                     }
                 case .done:
                     Button { if let u = URL(string: "photos-redirect://") { UIApplication.shared.open(u) } } label: { Text("Open Photos").font(.caption.weight(.semibold)) }
