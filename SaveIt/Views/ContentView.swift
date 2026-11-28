@@ -218,12 +218,12 @@ struct JobRow: View {
                 }
                 Spacer()
                 switch job.state {
-                case .working:
+                case .working, .queued:
                     Button { manager.cancel(job) } label: { Image(systemName: "xmark").font(.caption.weight(.bold)) }
                         .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                 case .failed:
                     HStack(spacing: 6) {
-                        Button { manager.dismiss(job); manager.start(job.url) } label: { Image(systemName: "arrow.clockwise") }
+                        Button { manager.retry(job) } label: { Image(systemName: "arrow.clockwise") }
                             .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                         Button { manager.dismiss(job) } label: { Image(systemName: "xmark") }
                             .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
@@ -257,6 +257,7 @@ struct JobRow: View {
     private var symbol: String {
         switch job.state {
         case .working: return job.platform.symbol
+        case .queued: return "clock"
         case .done: return "checkmark"
         case .failed: return "exclamationmark"
         }
@@ -265,6 +266,7 @@ struct JobRow: View {
     private var color: Color {
         switch job.state {
         case .working: return Brand.accent
+        case .queued: return .secondary
         case .done: return .green
         case .failed: return .orange
         }

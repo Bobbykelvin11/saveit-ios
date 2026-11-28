@@ -40,6 +40,14 @@
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>processing</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.bobbymedia.saveit.queue</string>
+	</array>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>SaveIt saves the videos and photos you download straight into your Photos.</string>
 	<key>NSAppTransportSecurity</key>

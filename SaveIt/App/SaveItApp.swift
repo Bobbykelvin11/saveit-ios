@@ -1,14 +1,49 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+@MainActor
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        Notifier.registerCategories()
+        JobEngine.shared.registerBackgroundTask()   // must happen before launch finishes
+        JobEngine.shared.start()                    // also on background launches: re-attaches the download session
+        return true
+    }
+
+    /// iOS relaunches the app in the background when downloads finished while it was suspended or killed.
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
         if identifier == Downloader.backgroundID {
-            Downloader.backgroundCompletion = completionHandler
-            _ = Downloader.app // re-attach to the session
+            JobEngine.shared.handleBackgroundEvents(completion: completionHandler)
         } else {
             completionHandler()
         }
+    }
+
+    // show banners even while SaveIt is open
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    /// Tapping "Retry" (or a "tap to finish" notice) puts the link back in the queue.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        if let raw = info[Notifier.retryURLKey] as? String, let url = URL(string: raw),
+           response.actionIdentifier == Notifier.retryAction || response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            JobEngine.shared.enqueue(url, origin: .notification)
+        }
+    }
+}
+
+/// First launch: ask for notifications, then for add-only Photos access, so background saves can work later.
+enum FirstRun {
+    static func run() async {
+        let key = "askedPermissionsV12"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        await Notifier.requestAuthorization()
+        _ = try? await PhotoSaver.ensureAccess()
     }
 }
 
@@ -29,6 +64,7 @@ struct SaveItApp: App {
                 .environmentObject(manager)
                 .environmentObject(settings)
                 .tint(Brand.accent)
+                .task { await FirstRun.run() }
                 .onOpenURL { url in
                     if let link = LinkDetector.parseDeepLink(url) {
                         manager.start(link.url, quality: link.quality)
