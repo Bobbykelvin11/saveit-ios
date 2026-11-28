@@ -2,8 +2,8 @@ import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Share-sheet extension: grabs the shared link, downloads and saves to Photos right in the sheet.
-/// Long YouTube videos (or failures) are handed to the main app with saveit://dl?url=...
+/// Share-sheet extension: grabs the shared link, starts the download, closes itself within a few seconds and
+/// finishes in the background. Long YouTube videos and Instagram stories are handed to the main app with saveit://dl?url=...
 final class ShareViewController: UIViewController {
     private let model = ShareModel()
 
@@ -81,9 +81,41 @@ final class ShareViewController: UIViewController {
     }
 }
 
+/// Keeps the extension process running after the sheet is dismissed (ProcessInfo.performExpiringActivity).
+/// iOS gives roughly 30 s; when it takes that away, `onExpire` runs.
+final class ActivityHold: @unchecked Sendable {
+    private let sem = DispatchSemaphore(value: 0)
+    private var ended = false
+    private let lock = NSLock()
+
+    func begin(onExpire: @escaping @Sendable () -> Void) {
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "SaveIt is saving a download") { [self] expired in
+            if expired {
+                onExpire()
+                sem.signal()
+            } else {
+                sem.wait()      // holding the block open is what keeps the process alive
+            }
+        }
+    }
+
+    func end() {
+        lock.lock(); defer { lock.unlock() }
+        guard !ended else { return }
+        ended = true
+        sem.signal()
+    }
+}
+
+/// How sharing works now:
+///  1. the link is looked up (a few seconds) and the download starts inside this process,
+///  2. the sheet closes by itself ~1 s after the download starts (hard limit 6 s),
+///  3. the process is kept alive with an expiring activity (about 30 s from iOS) to finish, save to Photos and notify,
+///  4. if iOS takes that time away first, the download is cancelled and a "Tap to finish saving" notification
+///     hands the link to the main app, which has the durable background queue.
 @MainActor
 final class ShareModel: ObservableObject {
-    enum Phase: Equatable { case starting, working, done, failed }
+    enum Phase: Equatable { case starting, working, background, done, failed }
     @Published var phase: Phase = .starting
     @Published var status = "Getting the link…"
     @Published var progress: Double?
@@ -95,6 +127,11 @@ final class ShareModel: ObservableObject {
     var close: () -> Void = {}
     var openApp: (URL) -> Void = { _ in }
     private var task: Task<Void, Never>?
+    private let hold = ActivityHold()
+    private var sheetClosed = false
+    private var finished = false
+    private var closeScheduled = false
+    private let notificationID = UUID().uuidString
 
     func begin(with url: URL?) {
         guard let url else {
@@ -105,43 +142,99 @@ final class ShareModel: ObservableObject {
         }
         link = url
         let platform = LinkDetector.platform(of: url)
-        // Long YouTube videos need a big download + merge: do that in the app (background download).
+        // Long YouTube videos need a big download + merge: the app's background session does that.
         // Instagram stories need the user's own sign-in, which only the main app holds.
         if alwaysOpenApp || (platform == .youtube && !LinkDetector.isYouTubeShort(url)) || StoryLink.parse(url)?.isInstagram == true {
             handOff()
             return
         }
         phase = .working
+        hold.begin { [weak self] in Task { @MainActor in self?.activityExpired() } }
+        scheduleBackgroundClose(after: 6)   // never keep the sheet up longer than this
         let pipeline = SavePipeline(config: AppSettings.shared.resolverConfig(), downloader: Downloader(background: false), settings: AppSettings.shared)
-        pipeline.onStatus = { [weak self] s in Task { @MainActor in self?.status = s } }
+        pipeline.onStatus = { [weak self] s in
+            Task { @MainActor in
+                guard let self else { return }
+                self.status = s
+                if s.hasPrefix("Downloading") { self.scheduleBackgroundClose(after: 1.0) }
+            }
+        }
         pipeline.onProgress = { [weak self] p in Task { @MainActor in self?.progress = p } }
         task = Task {
             do {
                 let r = try await pipeline.run(url)
+                let saved = r.media.filter(\.savedToPhotos)
+                var thumb: Data?
+                if let first = saved.first { thumb = await Thumbnailer.make(from: first.file, kind: first.kind) }
                 for m in r.media where m.savedToPhotos { try? FileManager.default.removeItem(at: m.file) }
-                let n = r.media.filter(\.savedToPhotos).count
-                phase = .done
-                progress = 1
-                status = n == 1 ? (r.media.first?.kind == .video ? "Video saved to Photos" : "Photo saved to Photos") : "\(n) items saved to Photos"
-                detail = r.failures > 0 ? "\(r.failures) item(s) couldn't be saved" : ""
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                try? await Task.sleep(nanoseconds: 1_300_000_000)
-                close()
+                finished = true
+                hold.end()
+                let n = saved.count
+                let name = platform == .other ? (url.host ?? "the web") : platform.displayName
+                if sheetClosed {
+                    let what = n == 1 ? (saved.first?.kind == .video ? "Video" : "Photo") + " from \(name)" : "\(n) items from \(name)"
+                    await Notifier.saved(title: "Saved to Photos", body: what + (r.failures > 0 ? " (\(r.failures) couldn't be saved)" : ""),
+                                         thumbnail: thumb, id: notificationID)
+                } else {
+                    phase = .done
+                    progress = 1
+                    status = n == 1 ? (saved.first?.kind == .video ? "Video saved to Photos" : "Photo saved to Photos") : "\(n) items saved to Photos"
+                    detail = r.failures > 0 ? "\(r.failures) item(s) couldn't be saved" : ""
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    try? await Task.sleep(nanoseconds: 1_300_000_000)
+                    close()
+                }
             } catch is CancellationError {
-                close()
+                hold.end()
+                if !sheetClosed { close() }
             } catch let e as PhotoSaver.SaveError {
-                if case .denied = e { handOff() } else { failed(e) }
+                if case .denied = e, !sheetClosed { hold.end(); handOff() } else { failed(e) }
             } catch {
                 failed(error)
             }
         }
     }
 
+    /// Closes the sheet while the download keeps going in this process.
+    private func scheduleBackgroundClose(after seconds: Double) {
+        guard !closeScheduled || seconds <= 1.0 else { return }
+        closeScheduled = true
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard phase == .working, !finished, !sheetClosed else { return }
+            phase = .background
+            status = "Saving in the background"
+            detail = "Keep using your app. You'll get a notification when it's in Photos."
+            progress = nil
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            guard !sheetClosed else { return }
+            sheetClosed = true
+            close()
+        }
+    }
+
     private func failed(_ error: Error) {
+        finished = true
+        hold.end()
+        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        if sheetClosed, let link {
+            Task { await Notifier.failed(link: link, message: message, id: notificationID) }
+            return
+        }
         phase = .failed
         status = "Couldn't save it here"
-        detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        detail = message
         UINotificationFeedbackGenerator().notificationOccurred(.error)
+    }
+
+    /// iOS took the extra background time away before the download finished.
+    private func activityExpired() {
+        guard !finished else { return }
+        finished = true
+        task?.cancel()
+        if sheetClosed, let link {
+            Task { await Notifier.needsApp(link: link, id: notificationID) }
+        }
     }
 
     func handOff() {
@@ -151,14 +244,23 @@ final class ShareModel: ObservableObject {
         progress = nil
         UIPasteboard.general.url = link  // backup: the app also offers copied links
         openApp(LinkDetector.deepLink(for: link, quality: AppSettings.shared.quality))
+        sheetClosed = true
         Task {
             try? await Task.sleep(nanoseconds: 700_000_000)
             close()
         }
     }
 
+    /// "Done" while it's saving in the background: close the sheet, leave the download running.
+    func closeKeepingWork() {
+        sheetClosed = true
+        close()
+    }
+
     func cancel() {
         task?.cancel()
+        hold.end()
+        sheetClosed = true
         close()
     }
 }
@@ -174,7 +276,9 @@ struct ShareView: View {
                 HStack {
                     Label("SaveIt", systemImage: "arrow.down.circle.fill").font(.headline).foregroundStyle(accent)
                     Spacer()
-                    Button(model.phase == .done ? "Done" : "Cancel") { model.cancel() }.font(.subheadline.weight(.semibold))
+                    Button(model.phase == .done || model.phase == .background ? "Done" : "Cancel") {
+                        if model.phase == .done || model.phase == .background { model.closeKeepingWork() } else { model.cancel() }
+                    }.font(.subheadline.weight(.semibold))
                 }
                 ZStack {
                     Circle().fill(iconColor.opacity(0.14)).frame(width: 64, height: 64)
@@ -208,6 +312,7 @@ struct ShareView: View {
     private var icon: String {
         switch model.phase {
         case .done: return "checkmark"
+        case .background: return "arrow.down.circle"
         case .failed: return "exclamationmark"
         default: return "arrow.down"
         }
@@ -216,6 +321,7 @@ struct ShareView: View {
     private var iconColor: Color {
         switch model.phase {
         case .done: return .green
+        case .background: return accent
         case .failed: return .orange
         default: return accent
         }
