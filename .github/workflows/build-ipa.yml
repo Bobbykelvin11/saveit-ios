@@ -1,0 +1,89 @@
+name: build-ipa
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  ipa:
+    name: Build unsigned iOS IPA
+    runs-on: macos-15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Unit tests (link detection + resolver parsers)
+        run: swift test --filter SaveItCoreTests 2>&1 | tail -60; test ${PIPESTATUS[0]} -eq 0
+
+      - name: Generate AppIcon
+        run: |
+          python3 -m venv "$RUNNER_TEMP/icon-venv"
+          "$RUNNER_TEMP/icon-venv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/icon-venv/bin/python" scripts/generate_icon.py
+
+      - name: Install XcodeGen
+        run: brew install xcodegen || brew upgrade xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Archive iOS (unsigned)
+        run: |
+          xcodebuild archive -project SaveIt.xcodeproj -scheme SaveIt \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/SaveIt.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            > archive-ios.log 2>&1 || { echo "::group::errors"; grep -E "error:" archive-ios.log | sort -u | head -150; echo "::endgroup::"; tail -60 archive-ios.log; exit 1; }
+          grep -E "error:|warning:" archive-ios.log | grep -v "deprecated" | sort -u | head -60 || true
+          tail -5 archive-ios.log
+
+      - name: Verify bundle
+        run: |
+          set -e
+          APP=$(find "$RUNNER_TEMP/SaveIt.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
+          APPEX="$APP/PlugIns/SaveItShare.appex"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          test -d "$APPEX"
+          plutil -lint "$APP/Info.plist" "$APPEX/Info.plist"
+          plutil -p "$APP/Info.plist"
+          plutil -p "$APPEX/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$APPEX/Info.plist" | grep -q com.apple.share-services
+          /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryAddUsageDescription" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes" "$APP/Info.plist" | grep -q saveit
+          ls -la "$APP"
+
+      - name: Package IPA
+        run: |
+          set -e
+          mkdir -p ipa/Payload
+          cp -R "$APP" ipa/Payload/
+          cd ipa
+          zip -qry ../SaveIt.ipa Payload
+          cd ..
+          ls -lh SaveIt.ipa
+          unzip -l SaveIt.ipa | head -40
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SaveIt-ipa
+          path: SaveIt.ipa
+          if-no-files-found: error
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-build-logs
+          path: "*.log"
+          if-no-files-found: ignore
