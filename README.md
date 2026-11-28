@@ -6,9 +6,23 @@ Share any public post link to SaveIt and the HD video or photo lands in your Pho
 
 ## How to use
 
-1. In TikTok, Instagram, X, YouTube, Facebook, Reddit, Pinterest… tap **Share › More › SaveIt** (first time: turn SaveIt on under *Edit Actions*).
-2. It downloads and saves to Photos inside the share sheet. Long YouTube videos open the app to finish (`saveit://dl?url=…`).
-3. Or copy a link, open SaveIt and tap **Paste** (or the *Link copied* banner).
+1. In TikTok, Instagram, X, Reddit, Pinterest, Facebook… tap **Share › More › SaveIt** (first time: turn SaveIt on under *Edit Actions*).
+2. The link is looked up (a few seconds), the sheet **closes by itself** about a second after the download starts, and the file finishes in the background. You get a notification (with a thumbnail) when it's in Photos, or when it failed (tap *Retry*).
+3. Or copy a link, open SaveIt and tap **Paste**. Everything you add goes in a **persistent queue**; failures retry automatically (10 s, 45 s, 3 min) and can be retried by hand.
+
+### What runs where (honest version)
+
+A free Apple ID can't use App Groups, so the share extension and the app can't share files or a queue. That decides how background works:
+
+| Case | What happens | Needs the app opened? |
+| --- | --- | --- |
+| Share a post/reel/tweet/pin/photo from the share sheet | Extension looks it up, starts the download, closes the sheet in ≤ 6 s, keeps running ~30 s of iOS-granted background time, saves to Photos, notifies. | No, if it finishes in that window (most clips). |
+| Same, but the download outlasts iOS's grant | Extension cancels, posts **"Tap to finish saving"**. Tapping puts the link in the app's queue. | Yes (one tap, from the notification) |
+| Long YouTube videos, Instagram stories (need your sign-in), "Always open the app" | Handed to the app (`saveit://dl?url=…`); the app starts its **background URLSession** and you can switch away. | App flashes open once |
+| **Shortcut "Save link with SaveIt"** (set up once, *Show in Share Sheet*) | Runs inside the app **without opening it**, straight into the durable queue / background session. Survives the app being suspended or killed. | No |
+| Link added inside the app | Durable queue + background session; iOS relaunches the app in the background to save to Photos when downloads finish. | No |
+
+Background pieces: one background `URLSession` (`handleEventsForBackgroundURLSession` finishes and saves jobs with no UI), the queue in a JSON file, `beginBackgroundTask` around lookups/merges/saves, a `BGProcessingTask` that resumes the queue, local notifications.
 
 ## Stories (v1.1)
 
