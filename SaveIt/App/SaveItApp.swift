@@ -20,7 +20,12 @@ struct SaveItApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            TabView {
+                ContentView()
+                    .tabItem { Label("Download", systemImage: "arrow.down.circle.fill") }
+                StoriesView()
+                    .tabItem { Label("Stories", systemImage: "circle.dashed.inset.filled") }
+            }
                 .environmentObject(manager)
                 .environmentObject(settings)
                 .tint(Brand.accent)

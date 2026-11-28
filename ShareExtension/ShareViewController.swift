@@ -106,7 +106,8 @@ final class ShareModel: ObservableObject {
         link = url
         let platform = LinkDetector.platform(of: url)
         // Long YouTube videos need a big download + merge: do that in the app (background download).
-        if alwaysOpenApp || (platform == .youtube && !LinkDetector.isYouTubeShort(url)) {
+        // Instagram stories need the user's own sign-in, which only the main app holds.
+        if alwaysOpenApp || (platform == .youtube && !LinkDetector.isYouTubeShort(url)) || StoryLink.parse(url)?.isInstagram == true {
             handOff()
             return
         }
