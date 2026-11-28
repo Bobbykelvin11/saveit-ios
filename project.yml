@@ -56,8 +56,7 @@ targets:
         PRODUCT_NAME: SaveItShare
         INFOPLIST_FILE: ShareExtension/Info.plist
         TARGETED_DEVICE_FAMILY: "1,2"
-        # NO so the extension can reach UIApplication.open via the responder chain (hands big videos to the app).
-        APPLICATION_EXTENSION_API_ONLY: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
         SUPPORTS_MACCATALYST: NO
 
 schemes:

@@ -54,12 +54,16 @@ final class ShareViewController: UIViewController {
         return nil
     }
 
-    /// Share extensions can't call UIApplication.shared; walk the responder chain to the host app's UIApplication.
+    /// Share extensions can't call UIApplication.shared; walk the responder chain to the host's UIApplication
+    /// and call -openURL:options:completionHandler: dynamically (works on iOS 16-18+).
     private func openMainApp(_ url: URL) {
         var responder: UIResponder? = self
+        let openSel = sel_registerName("openURL:options:completionHandler:")
         while let r = responder {
-            if let app = r as? UIApplication {
-                app.open(url, options: [:], completionHandler: nil)
+            if r is UIApplication, r.responds(to: openSel), let imp = r.method(for: openSel) {
+                typealias OpenFn = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, AnyObject?) -> Void
+                let fn = unsafeBitCast(imp, to: OpenFn.self)
+                fn(r, openSel, url as NSURL, NSDictionary(), nil)
                 return
             }
             responder = r.next
