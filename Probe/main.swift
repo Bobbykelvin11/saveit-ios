@@ -17,6 +17,19 @@ func head(_ item: MediaItem, _ u: URL) async -> String {
     return "HTTP \(h.statusCode) \(ext) total=\(total) bytes\(Parsers.looksLikeHTML(d) ? " (HTML!)" : "")"
 }
 
+// usage: saveit-probe story <instagram|snapchat|tiktok> <username>   (Instagram needs IG_COOKIES="sessionid=...; csrftoken=...")
+if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "story" {
+    let platform = StoryPlatform(rawValue: CommandLine.arguments[2]) ?? .snapchat
+    let client = StoryClient(instagramCookies: ProcessInfo.processInfo.environment["IG_COOKIES"])
+    do {
+        let feed = try await client.feed(platform, username: CommandLine.arguments[3])
+        print("== \(platform.label) @\(feed.user.username) name=\(feed.user.name ?? "-") stories=\(feed.entries.count) highlights=\(feed.highlights.count) \(feed.notice ?? "")")
+        let item = MediaItem(kind: .photo, url: URL(string: "https://example.com")!)
+        for e in feed.entries.prefix(4) { print("  -", e.item.kind.rawValue, e.item.url.absoluteString.prefix(80)); print("    media:", await head(e.item, e.item.url)); _ = item }
+        for h in feed.highlights.prefix(3) { print("  highlight:", h.title, h.count ?? -1) }
+    } catch { print("FAIL:", error.localizedDescription) }
+    exit(0)
+}
 let links = CommandLine.arguments.dropFirst()
 let resolver = Resolver(config: ResolverConfig())
 resolver.log = { print("   ", $0) }

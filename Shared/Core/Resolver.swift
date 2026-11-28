@@ -45,6 +45,8 @@ public final class Resolver: @unchecked Sendable {
     /// Called when a cobalt instance worked so the app can try it first next time.
     public var onCobaltSuccess: (@Sendable (String) -> Void)?
     public var log: @Sendable (String) -> Void = { _ in }
+    /// Carries the user's Instagram session cookies (Keychain) for story links.
+    public var storyClient = StoryClient()
     let session: URLSession
 
     public init(config: ResolverConfig, session: URLSession? = nil) {
@@ -68,8 +70,12 @@ public final class Resolver: @unchecked Sendable {
             url = await expand(url)
             log("expanded -> \(url.absoluteString)")
         }
-        if LinkDetector.isInstagramStory(url) {
-            log("instagram story: only works through a cobalt server")
+        // Story / highlight / profile-story links go to the story client (Snapchat and TikTok need no login,
+        // Instagram needs the user's own session). Its errors are shown as-is (e.g. "sign in to Instagram").
+        if let link = StoryLink.parse(url) {
+            let r = try await storyClient.resolve(link)
+            log("✓ story: \(r.items.count) item(s)")
+            return r
         }
         let q = config.quality
         var steps: [Step] = []
