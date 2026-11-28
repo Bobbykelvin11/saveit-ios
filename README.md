@@ -10,6 +10,19 @@ Share any public post link to SaveIt and the HD video or photo lands in your Pho
 2. It downloads and saves to Photos inside the share sheet. Long YouTube videos open the app to finish (`saveit://dl?url=…`).
 3. Or copy a link, open SaveIt and tap **Paste** (or the *Link copied* banner).
 
+## Stories (v1.1)
+
+Open the **Stories** tab, pick a platform, type a username, then **Save all** or tick the ones you want. Highlights open in a sheet. Saves go through the same queue to Photos. Story links work too (`instagram.com/stories/<user>/<id>`, `snapchat.com/add/<user>`, `tiktok.com/@user/story`).
+
+| Platform | How | Status |
+| --- | --- | --- |
+| Snapchat | public profile page, no sign-in (stories, Spotlight-style snaps and highlights) | verified live |
+| Instagram | Instagram no longer shows stories to anonymous visitors; **Sign in to Instagram** (in-app web view, your own account). Cookies live only in this iPhone's Keychain and are used only to load what you can already see. Highlights too. | needs sign-in |
+| TikTok | tikwm story endpoint, no sign-in | endpoint responds; only works when the account has a story up |
+| Facebook | no public method | not supported |
+
+Private accounts only work if you follow them with the signed-in account. Stories vanish after 24 h. Instagram may rate-limit or ask you to confirm a login; go easy on bulk loading.
+
 ## How links are resolved (free, no API keys)
 
 Tried in order, first that works wins; if the file it returns won't download, the next one is tried:
@@ -36,4 +49,4 @@ GitHub Actions (`.github/workflows/build-ipa.yml`, macos-15): `swift test` → X
 
 ## Not supported
 
-Private or login-only posts, stories that need login, DRM-protected or paid content (Netflix, Disney+, paid courses, etc.).
+Private or login-only posts, Facebook stories, private-account stories you don't follow, DRM-protected or paid content (Netflix, Disney+, paid courses, etc.).

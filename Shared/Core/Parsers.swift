@@ -443,12 +443,14 @@ public enum Parsers {
 
     // MARK: regex utils
 
-    static func firstMatch(_ s: String, pattern: String) -> String? {
-        allMatches(s, pattern: pattern, limit: 1).first
+    static func firstMatch(_ s: String, pattern: String, dotAll: Bool = false) -> String? {
+        allMatches(s, pattern: pattern, limit: 1, dotAll: dotAll).first
     }
 
-    static func allMatches(_ s: String, pattern: String, limit: Int = 50) -> [String] {
-        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+    static func allMatches(_ s: String, pattern: String, limit: Int = 50, dotAll: Bool = false) -> [String] {
+        var opts: NSRegularExpression.Options = [.caseInsensitive]
+        if dotAll { opts.insert(.dotMatchesLineSeparators) }
+        guard let re = try? NSRegularExpression(pattern: pattern, options: opts) else { return [] }
         let ns = s as NSString
         var out: [String] = []
         for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
