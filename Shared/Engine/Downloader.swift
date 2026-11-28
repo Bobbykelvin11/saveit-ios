@@ -14,13 +14,11 @@ enum DownloadError: Error, LocalizedError {
     }
 }
 
-/// URLSession download wrapper with progress. The app uses a background session so big
-/// videos keep downloading when you leave the app; the share extension uses a normal one.
+/// In-process URLSession download wrapper with progress. The share extension uses it (under an expiring
+/// activity so it keeps running after the sheet closes). The main app's durable queue uses DurableSession instead.
 final class Downloader: NSObject, URLSessionDownloadDelegate {
+    /// Identifier of the main app's durable background session (see JobEngine / DurableSession).
     static let backgroundID = "com.bobbymedia.saveit.bg"
-    static let app = Downloader(background: true)
-    /// Set by AppDelegate when iOS wakes the app for finished background downloads.
-    static var backgroundCompletion: (() -> Void)?
 
     private var session: URLSession!
     private let lock = NSLock()
@@ -66,30 +64,48 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
         if url.host?.contains("googlevideo.com") == true {
             result = try await chunked(url, headers: headers, progress: progress)
         } else {
-            result = try await fetch(request(url, headers: headers), progress: progress)
+            result = try await fetch(Downloader.makeRequest(url, headers: headers), progress: progress)
         }
         let (raw, resp) = result
         guard (200..<300).contains(resp.statusCode) else {
             try? FileManager.default.removeItem(at: raw)
             throw DownloadError.http(resp.statusCode)
         }
+        return try Downloader.finalizeFile(raw: raw, contentType: resp.value(forHTTPHeaderField: "Content-Type"),
+                                           url: url, kind: kind, into: Downloader.workDir())
+    }
+
+    /// Checks a downloaded file (not empty, not a web page), gives it the right extension and moves it into `dir`.
+    static func finalizeFile(raw: URL, contentType: String?, url: URL, kind: MediaKind, into dir: URL) throws -> URL {
         let head = (try? FileHandle(forReadingFrom: raw)).map { h -> Data in
             defer { try? h.close() }
             return h.readData(ofLength: 32)
         } ?? Data()
         let size = (try? FileManager.default.attributesOfItem(atPath: raw.path)[.size] as? Int) ?? 0
-        if size == 0 { throw DownloadError.empty }
+        if size == 0 {
+            try? FileManager.default.removeItem(at: raw)
+            throw DownloadError.empty
+        }
         if Parsers.looksLikeHTML(head) {
             try? FileManager.default.removeItem(at: raw)
             throw DownloadError.notMedia
         }
-        let ext = Parsers.fileExtension(mime: resp.value(forHTTPHeaderField: "Content-Type"), head: head, url: url, kind: kind)
-        let final = Downloader.workDir().appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+        let ext = Parsers.fileExtension(mime: contentType, head: head, url: url, kind: kind)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let final = dir.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
         try FileManager.default.moveItem(at: raw, to: final)
         return final
     }
 
-    private func request(_ url: URL, headers: [String: String], range: String? = nil) -> URLRequest {
+    /// Where the durable queue keeps half-finished work. Not tmp: iOS may clear tmp while the app isn't running.
+    static func durableDir() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("SaveItWork", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func makeRequest(_ url: URL, headers: [String: String], range: String? = nil) -> URLRequest {
         var r = URLRequest(url: url)
         r.setValue(Resolver.safariUA, forHTTPHeaderField: "User-Agent")
         headers.forEach { r.setValue($1, forHTTPHeaderField: $0) }
@@ -110,7 +126,7 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
         repeat {
             let end = start + chunk - 1
             let base = start
-            let (part, resp) = try await fetch(request(url, headers: headers, range: "bytes=\(start)-\(end)")) { done, _ in
+            let (part, resp) = try await fetch(Downloader.makeRequest(url, headers: headers, range: "bytes=\(start)-\(end)")) { done, _ in
                 progress(base + done, total)
             }
             defer { try? FileManager.default.removeItem(at: part) }
@@ -183,10 +199,4 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
         }
     }
 
-    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async {
-            Downloader.backgroundCompletion?()
-            Downloader.backgroundCompletion = nil
-        }
-    }
 }

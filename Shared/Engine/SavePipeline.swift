@@ -93,7 +93,7 @@ final class SavePipeline {
                 }
                 let kind: MediaKind = PhotoSaver.isVideoFile(file) ? .video : (item.kind == .audio ? .audio : (file.pathExtension == "gif" ? .gif : .photo))
                 if kind == .audio {
-                    let kept = try keepInFiles(file, title: r.title)
+                    let kept = try SavePipeline.keepInFiles(file, title: r.title)
                     out.append(SavedMedia(kind: .audio, file: kept, savedToPhotos: false))
                 } else {
                     onStatus("Saving to Photos\(label)…")
@@ -121,7 +121,7 @@ final class SavePipeline {
     }
 
     /// Audio-only results (SoundCloud etc.) can't go in Photos: keep them in the app's Files folder.
-    private func keepInFiles(_ file: URL, title: String?) throws -> URL {
+    static func keepInFiles(_ file: URL, title: String?) throws -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio", isDirectory: true)
         try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         let safe = (title ?? "audio").components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>\n")).joined().prefix(60)
