@@ -27,8 +27,18 @@ final class SavePipeline {
     init(config: ResolverConfig, downloader: Downloader, settings: AppSettings? = nil) {
         resolver = Resolver(config: config)
         resolver.renderPage = { url in await WebRenderer.html(for: url) }
+        resolver.storyClient = StoryClient(instagramCookies: InstagramSession.cookieHeader())
         if let settings { resolver.onCobaltSuccess = { settings.promote($0) } }
         self.downloader = downloader
+    }
+
+    /// Saves already-resolved items (the Stories tab). Every item is tried; failures are counted, not fatal.
+    func run(resolved r: ResolveResult, platform: Platform) async throws -> PipelineResult {
+        onStatus("Asking for permission…")
+        try await PhotoSaver.ensureAccess()
+        let media = try await downloadAndSave(r, retryable: false)
+        guard media.contains(where: \.savedToPhotos) else { throw ResolveError.server("Nothing could be saved.") }
+        return PipelineResult(title: r.title, platform: platform, source: r.source, media: media, failures: r.items.count - media.count)
     }
 
     func run(_ url: URL) async throws -> PipelineResult {
@@ -43,7 +53,7 @@ final class SavePipeline {
             onProgress(nil)
             let r = try await resolver.resolve(url, skipping: skipped)
             do {
-                let media = try await downloadAndSave(r)
+                let media = try await downloadAndSave(r, retryable: true)
                 let ok = media.filter(\.savedToPhotos).count
                 if ok == 0 && !media.contains(where: { $0.kind == .audio }) { throw ResolveError.server("Nothing could be saved.") }
                 return PipelineResult(title: r.title, platform: platform, source: r.source, media: media, failures: r.items.count - media.count)
@@ -57,7 +67,7 @@ final class SavePipeline {
         throw lastError
     }
 
-    private func downloadAndSave(_ r: ResolveResult) async throws -> [SavedMedia] {
+    private func downloadAndSave(_ r: ResolveResult, retryable: Bool) async throws -> [SavedMedia] {
         var out: [SavedMedia] = []
         let n = r.items.count
         var firstError: Error?
@@ -91,7 +101,7 @@ final class SavePipeline {
                     out.append(SavedMedia(kind: kind, file: saved, savedToPhotos: true))
                 }
                 onProgress(Double(i + 1) / Double(n))
-            } catch let e as DownloadError where i == 0 {
+            } catch let e as DownloadError where i == 0 && retryable {
                 throw e   // first file failed: let run() try another resolver
             } catch {
                 firstError = firstError ?? error

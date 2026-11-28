@@ -46,6 +46,31 @@ final class DownloadManager: ObservableObject {
         }
     }
 
+    /// Queues already-resolved story items (Stories tab) through the same save pipeline and job list.
+    func startStories(_ items: [MediaItem], title: String, platform: Platform, source: URL) {
+        guard !items.isEmpty else { return }
+        var job = Job(url: source, platform: platform)
+        job.status = "Preparing \(items.count) item\(items.count == 1 ? "" : "s")…"
+        jobs.insert(job, at: 0)
+        let id = job.id
+        let settings = AppSettings.shared
+        let pipeline = SavePipeline(config: settings.resolverConfig(), downloader: Downloader.app, settings: settings)
+        pipeline.onStatus = { [weak self] s in Task { @MainActor in self?.update(id) { $0.status = s } } }
+        pipeline.onProgress = { [weak self] p in Task { @MainActor in self?.update(id) { $0.progress = p } } }
+        let resolved = ResolveResult(items: items, title: title, source: "\(platform.displayName) story")
+        tasks[id] = Task { [weak self] in
+            let bg = BackgroundTaskBox()
+            bg.begin()
+            defer { bg.end() }
+            do {
+                let result = try await pipeline.run(resolved: resolved, platform: platform)
+                await self?.finish(id, url: source, result: result)
+            } catch {
+                self?.fail(id, error)
+            }
+        }
+    }
+
     func cancel(_ job: Job) {
         tasks[job.id]?.cancel()
         tasks[job.id] = nil
